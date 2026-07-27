@@ -1,0 +1,197 @@
+<!doctype html><html lang=en><head><title>Analyzing my own genome on Google Cloud Batch · @micheloosterhof</title><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta name=color-scheme content="light dark"><meta name=author content="Michel Oosterhof"><meta name=description content="Building a germline whole-genome sequencing pipeline for a single person — from raw FASTQ to annotated variants on nf-core/sarek and Google Cloud Batch, how I sized the machines from real traces, and a bonus oral microbiome from the reads that didn't map to the human reference"><meta name=keywords content="blog,personal,security,hashicorp,splunk,cowrie,honeypots"><meta name=twitter:card content="summary"><meta name=twitter:title content="Analyzing my own genome on Google Cloud Batch"><meta name=twitter:description content="Building a germline whole-genome sequencing pipeline for a single person — from raw FASTQ to annotated variants on nf-core/sarek and Google Cloud Batch, how I sized the machines from real traces, and a bonus oral microbiome from the reads that didn't map to the human reference"><meta property="og:url" content="https://www.micheloosterhof.com/posts/2026-07-27-personal-wgs-gcp-batch/"><meta property="og:site_name" content="@micheloosterhof"><meta property="og:title" content="Analyzing my own genome on Google Cloud Batch"><meta property="og:description" content="Building a germline whole-genome sequencing pipeline for a single person — from raw FASTQ to annotated variants on nf-core/sarek and Google Cloud Batch, how I sized the machines from real traces, and a bonus oral microbiome from the reads that didn't map to the human reference"><meta property="og:locale" content="en"><meta property="og:type" content="article"><meta property="article:section" content="posts"><meta property="article:published_time" content="2026-07-27T00:00:00+00:00"><meta property="article:modified_time" content="2026-07-27T14:44:17+08:00"><meta property="article:tag" content="Genomics"><meta property="article:tag" content="Bioinformatics"><meta property="article:tag" content="Gcp"><meta property="article:tag" content="Nextflow"><meta property="article:tag" content="Cloud"><link rel=canonical href=https://www.micheloosterhof.com/posts/2026-07-27-personal-wgs-gcp-batch/><link rel=preload href=/fonts/fa-brands-400.woff2 as=font type=font/woff2 crossorigin><link rel=preload href=/fonts/fa-regular-400.woff2 as=font type=font/woff2 crossorigin><link rel=preload href=/fonts/fa-solid-900.woff2 as=font type=font/woff2 crossorigin><link rel=stylesheet href=/css/coder.min.f6b1b35a7b02521b25338f6cf58975f9980a6c12847763fe35a48307758cd1e7.css integrity="sha256-9rGzWnsCUhslM49s9Yl1+ZgKbBKEd2P+NaSDB3WM0ec=" crossorigin=anonymous media=screen><link rel=stylesheet href=/css/micheloosterhof.min.c1bbab3a859dd260693751b9d9e183417f16bd897ec902338fcdc176f80ac2eb.css integrity="sha256-wburOoWd0mBpN1G52eGDQX8WvYl+yQIzj83BdvgKwus=" crossorigin=anonymous media=screen><link rel=icon type=image/svg+xml href=/images/favicon.svg sizes=any><link rel=icon type=image/png href=/images/favicon-32x32.png sizes=32x32><link rel=icon type=image/png href=/images/favicon-16x16.png sizes=16x16><link rel=apple-touch-icon href=/images/apple-touch-icon.png><link rel=apple-touch-icon sizes=180x180 href=/images/apple-touch-icon.png><link rel=manifest href=/site.webmanifest><link rel=mask-icon href=/images/safari-pinned-tab.svg color=#5bbad5><script>(function(e,t,n,s,o){e[s]=e[s]||[],e[s].push({"gtm.start":(new Date).getTime(),event:"gtm.js"});var a=t.getElementsByTagName(n)[0],i=t.createElement(n),r=s!="dataLayer"?"&l="+s:"";i.async=!0,i.src="https://www.googletagmanager.com/gtm.js?id="+o+r,a.parentNode.insertBefore(i,a)})(window,document,"script","dataLayer","GTM-WWSG82Z")</script></head><body class="preload-transitions colorscheme-light"><main class=wrapper><nav class=navigation><section class=container><a class=navigation-title href=https://www.micheloosterhof.com/>@micheloosterhof
+</a><input type=checkbox id=menu-toggle>
+<label class="menu-button float-right" for=menu-toggle><i class="fa-solid fa-bars fa-fw" aria-hidden=true></i></label><ul class=navigation-list><li class=navigation-item><a class=navigation-link href=/about/>About</a></li><li class=navigation-item><a class=navigation-link href=/contact/>Contact</a></li><li class=navigation-item><a class=navigation-link href=/posts/>Posts</a></li></ul></section></nav><div class=content><section class="container post"><article><header><div class=post-title><h1 class=title><a class=title-link href=https://www.micheloosterhof.com/posts/2026-07-27-personal-wgs-gcp-batch/>Analyzing my own genome on Google Cloud Batch</a></h1></div><div class=post-meta><div class=date><span class=posted-on><i class="fa-solid fa-calendar" aria-hidden=true></i>
+<time datetime=2026-07-27T00:00:00Z>27 July 2026
+</time></span><span class=reading-time><i class="fa-solid fa-clock" aria-hidden=true></i>
+11-minute read</span></div><div class=tags><i class="fa-solid fa-tag" aria-hidden=true></i>
+<span class=tag><a href=/tags/genomics/>Genomics</a>
+</span><span class=separator>•</span>
+<span class=tag><a href=/tags/bioinformatics/>Bioinformatics</a>
+</span><span class=separator>•</span>
+<span class=tag><a href=/tags/gcp/>Gcp</a>
+</span><span class=separator>•</span>
+<span class=tag><a href=/tags/nextflow/>Nextflow</a>
+</span><span class=separator>•</span>
+<span class=tag><a href=/tags/cloud/>Cloud</a></span></div></div></header><div class=post-content><p>I had my genome sequenced, and got back two files: a pair of gzipped
+<a href=https://en.wikipedia.org/wiki/FASTQ_format class=external-link target=_blank rel=noopener>FASTQs</a>, about
+150 GB, holding a few billion short DNA reads. That is the raw output of a sequencer —
+essentially a giant pile of 150-letter fragments with no idea where in the genome each
+one belongs. Turning that into something you can actually read — <em>here is where you
+differ from the reference human genome, and here is what those differences might mean</em> —
+is a real computational pipeline.</p><p>This is the story of building that pipeline for a single person, me, running it on <strong>Google
+Cloud Batch</strong>, and a fun detour at the end: profiling the <a href=#a-bonus-the-oral-microbiome-hiding-in-the-reads>oral
+microbiome</a> from the reads that
+<em>didn&rsquo;t</em> look human.</p><h2 id=what-analyzing-a-genome-actually-means>What &ldquo;analyzing a genome&rdquo; actually means
+<a class=heading-link href=#what-analyzing-a-genome-actually-means><i class="fa-solid fa-link" aria-hidden=true title="Link to heading"></i>
+<span class=sr-only>Link to heading</span></a></h2><p>The reference human genome (I use GATK&rsquo;s GRCh38 build) is a fixed 3-billion-letter
+string. Your genome is 99.9% identical to it. All the interesting information is in the
+differences: single-letter swaps (<strong>SNVs</strong>), small insertions and deletions
+(<strong>indels</strong>), large rearrangements (<strong>structural variants</strong>), and stretches that are
+duplicated or missing (<strong>copy-number variants</strong>). The job of the pipeline is to find
+those differences reliably and then annotate them — cross-reference each one against
+databases that say <em>this variant sits in this gene and is predicted to break the
+protein</em>, or <em>this one is benign and half the population carries it</em>.</p><p>Rather than reinvent any of this, I stood on <a href=https://nf-co.re/sarek class=external-link target=_blank rel=noopener><strong>nf-core/sarek</strong></a>,
+a mature, community-maintained <a href=https://www.nextflow.io/ class=external-link target=_blank rel=noopener>Nextflow</a> pipeline for germline
+and somatic variant calling. Pinned to <code>v3.9.0</code> for reproducibility. Sarek knows how to
+orchestrate the dozens of tools involved; my job was to configure it for one healthy
+person&rsquo;s genome and make it run economically in the cloud.</p><h2 id=the-pipeline-from-fastq-to-annotated-variants>The pipeline, from FASTQ to annotated variants
+<a class=heading-link href=#the-pipeline-from-fastq-to-annotated-variants><i class="fa-solid fa-link" aria-hidden=true title="Link to heading"></i>
+<span class=sr-only>Link to heading</span></a></h2><figure><img src=/images/wgs-pipeline.svg alt="Flow diagram of the whole-genome pipeline. Raw paired FASTQ (~150 GB) feeds Step 1 preprocessing (bwa-mem2 align, mark duplicates, BQSR), producing md.cram and recal.cram. Step 2 variant calling runs an ensemble of HaplotypeCaller, DeepVariant and FreeBayes into a 2-of-3 consensus, plus Manta and TIDDIT for structural variants, CNVkit for copy-number, and a mitochondrial analysis. Step 3 annotation uses snpEff and VEP with dbNSFP. Output is an annotated VCF/gVCF feeding polygenic scores, haplogroups and health reports. A detour branches off md.cram: unmapped reads run through Kraken2 and Bracken for the oral microbiome."><figcaption><p>The whole pipeline at a glance: a three-step spine from raw reads to annotated variants, with the microbiome detour branching off the md.cram from Step 1.</p></figcaption></figure><p>I split the run into three checkpointed steps, each a thin wrapper around sarek that
+shares a run name so Nextflow can <code>-resume</code> from cache if something fails partway:</p><p><strong>Step 1 — Preprocessing.</strong> Trim and split the raw FASTQs, align every read to GRCh38
+with <code>bwa-mem2</code>, mark PCR duplicates, and run base-quality score recalibration (BQSR).
+The output is an analysis-ready recalibrated
+<a href=https://en.wikipedia.org/wiki/CRAM_%28file_format%29 class=external-link target=_blank rel=noopener>CRAM</a> — the reads, now placed on
+the genome and cleaned up.</p><p><strong>Step 2 — Variant calling.</strong> This is where the biology appears. For small variants I
+run an <strong>ensemble of three callers</strong> — GATK HaplotypeCaller, Google&rsquo;s DeepVariant, and
+FreeBayes — because they disagree at the margins and the agreement between them is a
+useful confidence signal. Sarek then normalizes all three with <code>bcftools norm</code> (so the
+same variant is written the same way) and builds a <strong>2-of-3 consensus</strong>: a
+high-confidence set of variants that at least two independent callers found. Structural
+variants come from Manta and TIDDIT, copy-number from CNVkit, and there&rsquo;s a dedicated
+mitochondrial analysis on the side.</p><div class=highlight><pre tabindex=0 style=color:#e5e5e5;background-color:#000;-moz-tab-size:4;-o-tab-size:4;tab-size:4><code class=language-yaml data-lang=yaml><span style=display:flex><span><span style=font-weight:700>tools</span>: haplotypecaller,freebayes,deepvariant,manta,tiddit,cnvkit
+</span></span><span style=display:flex><span><span style=font-weight:700>run_mt_analysis</span>: <span style=color:#fff;font-weight:700>true</span>
+</span></span><span style=display:flex><span><span style=font-weight:700>concatenate_vcfs</span>: <span style=color:#fff;font-weight:700>true</span>
+</span></span><span style=display:flex><span><span style=font-weight:700>normalize_vcfs</span>: <span style=color:#fff;font-weight:700>true</span>
+</span></span><span style=display:flex><span><span style=font-weight:700>snv_consensus_calling</span>: <span style=color:#ff0;font-weight:700>2</span>   <span style=color:#007f7f># keep variants seen by ≥2 of the 3 SNV callers</span>
+</span></span></code></pre></div><p>One decision worth calling out: I deliberately <strong>excluded all the somatic callers</strong>
+(Mutect2, ASCAT, Control-FREEC). Those exist to compare a tumor against matched normal
+tissue and find cancer mutations. I have one germline sample — one person, no tumor — so
+those tools have nothing to compare against and would only add cost and noise.</p><p><strong>Step 3 — Annotation.</strong> Run the variants through <strong>snpEff</strong> and <strong>VEP</strong> (Ensembl&rsquo;s
+Variant Effect Predictor), plus the <strong>dbNSFP</strong> plugin, which attaches a wall of
+functional-prediction scores to each coding variant: SIFT, PolyPhen, REVEL, CADD,
+gnomAD population frequencies, ClinVar clinical significance, and more. This is the step
+that turns a coordinate like <code>chr7:117559590 A>G</code> into &ldquo;in <em>CFTR</em>, predicted damaging,
+present in ClinVar.&rdquo;</p><p>The whole thing runs from a small orchestrator VM that just launches the Nextflow run;
+all the heavy compute happens out on Batch.</p><h2 id=making-google-cloud-batch-fast-and-cheap>Making Google Cloud Batch fast and cheap
+<a class=heading-link href=#making-google-cloud-batch-fast-and-cheap><i class="fa-solid fa-link" aria-hidden=true title="Link to heading"></i>
+<span class=sr-only>Link to heading</span></a></h2><p>This is the part I found most interesting as an engineering problem. The pipeline runs
+dozens of different tasks with very different appetites — some want many cores, some want
+lots of memory, some are quick and cheap — and matching each one to the right machine is
+what keeps the run fast and the bill small.</p><h3 id=spot-vms-everywhere>Spot VMs everywhere
+<a class=heading-link href=#spot-vms-everywhere><i class="fa-solid fa-link" aria-hidden=true title="Link to heading"></i>
+<span class=sr-only>Link to heading</span></a></h3><p>The single biggest lever is <strong>Spot VMs</strong> — Google&rsquo;s preemptible instances, at
+roughly a 60–90% discount. The risk is that Google can reclaim them mid-task. Nextflow
+handles this gracefully if you tell it to retry on preemption:</p><div class=highlight><pre tabindex=0 style=color:#e5e5e5;background-color:#000;-moz-tab-size:4;-o-tab-size:4;tab-size:4><code class=language-groovy data-lang=groovy><span style=display:flex><span>google.<span style=color:#007f7f>batch</span>.<span style=color:#007f7f>spot</span> = <span style=color:#fff;font-weight:700>true</span>
+</span></span><span style=display:flex><span>google.<span style=color:#007f7f>batch</span>.<span style=color:#007f7f>maxSpotAttempts</span> = <span style=color:#ff0;font-weight:700>5</span>
+</span></span><span style=display:flex><span>
+</span></span><span style=display:flex><span>process {
+</span></span><span style=display:flex><span>  <span style=color:#007f7f>// retry only transient / OOM / preemption exit codes; fail fast on real errors
+</span></span></span><span style=display:flex><span><span style=color:#007f7f></span>  errorStrategy = { task.<span style=color:#007f7f>exitStatus</span> <span style=color:#fff;font-weight:700>in</span> ((<span style=color:#ff0;font-weight:700>130</span>..<span style=color:#ff0;font-weight:700>145</span>) + [<span style=color:#ff0;font-weight:700>104</span>, <span style=color:#ff0;font-weight:700>50001</span>, <span style=color:#ff0;font-weight:700>50002</span>, <span style=color:#ff0;font-weight:700>50003</span>, <span style=color:#ff0;font-weight:700>50006</span>]) ? <span style=color:#0ff;font-weight:700>&#39;retry&#39;</span> : <span style=color:#0ff;font-weight:700>&#39;finish&#39;</span> }
+</span></span><span style=display:flex><span>  maxRetries = <span style=color:#ff0;font-weight:700>5</span>
+</span></span><span style=display:flex><span>}
+</span></span></code></pre></div><p>The subtlety is in that <code>errorStrategy</code>. I only want to retry on the codes that mean
+&ldquo;the machine went away&rdquo; or &ldquo;we ran out of memory&rdquo; — not on a genuine tool error, which
+retrying would just repeat five times before failing anyway. So preemption and OOM
+codes retry; everything else fails fast so I hear about it immediately.</p><h3 id=sizing-each-process-from-measured-traces-not-guesses>Sizing each process from measured traces, not guesses
+<a class=heading-link href=#sizing-each-process-from-measured-traces-not-guesses><i class="fa-solid fa-link" aria-hidden=true title="Link to heading"></i>
+<span class=sr-only>Link to heading</span></a></h3><p>Nextflow lets you attach different machine specs to each process by name. The naive
+approach is to give everything a big machine. The economical approach is to look at what
+each step <em>actually</em> used and size to that. Nextflow emits an execution trace with peak
+RSS, CPU utilization, and runtime per task, so after a first run I went through it and
+pinned machine types to reality. The config reads like a set of field notes:</p><div class=highlight><pre tabindex=0 style=color:#e5e5e5;background-color:#000;-moz-tab-size:4;-o-tab-size:4;tab-size:4><code class=language-groovy data-lang=groovy><span style=display:flex><span>withName:BWAMEM2_MEM {
+</span></span><span style=display:flex><span>  machineType = <span style=color:#0ff;font-weight:700>&#39;n2-custom-12-49152&#39;</span>   <span style=color:#007f7f>// 12 vCPU / 48 GB: measured ~12.6 cores, 27 GB peak
+</span></span></span><span style=display:flex><span><span style=color:#007f7f></span>  cpus = <span style=color:#ff0;font-weight:700>12</span>; memory = <span style=color:#ff0;font-weight:700>48</span>.<span style=color:#007f7f>GB</span>; disk = <span style=color:#0ff;font-weight:700>&#39;150 GB&#39;</span>
+</span></span><span style=display:flex><span>}
+</span></span><span style=display:flex><span>
+</span></span><span style=display:flex><span>withName:DEEPVARIANT_RUNDEEPVARIANT {
+</span></span><span style=display:flex><span>  machineType = <span style=color:#0ff;font-weight:700>&#39;n2-custom-16-32768&#39;</span>   <span style=color:#007f7f>// measured 18.8 GB peak, ~12.8 cores
+</span></span></span><span style=display:flex><span><span style=color:#007f7f></span>  cpus = <span style=color:#ff0;font-weight:700>16</span>; memory = <span style=color:#ff0;font-weight:700>30</span>.<span style=color:#007f7f>GB</span>; disk = <span style=color:#0ff;font-weight:700>&#39;150 GB&#39;</span>
+</span></span><span style=display:flex><span>}
+</span></span><span style=display:flex><span>
+</span></span><span style=display:flex><span>withName:GATK4_HAPLOTYPECALLER {
+</span></span><span style=display:flex><span>  machineType = <span style=color:#0ff;font-weight:700>&#39;n2-highcpu-8&#39;</span>         <span style=color:#007f7f>// 8 cpu fully used (measured 796%); peak RSS 4.2 GB
+</span></span></span><span style=display:flex><span><span style=color:#007f7f></span>  cpus = <span style=color:#ff0;font-weight:700>8</span>; memory = <span style=color:#ff0;font-weight:700>6</span>.<span style=color:#007f7f>GB</span>; disk = <span style=color:#0ff;font-weight:700>&#39;75 GB&#39;</span>
+</span></span><span style=display:flex><span>}
+</span></span></code></pre></div><p>Those comments are the whole point. <code>n2-custom-12-49152</code> isn&rsquo;t a stock machine shape —
+it&rsquo;s a <em>custom</em> VM with exactly 12 vCPUs and 48 GB of RAM, because the trace said
+BWA-MEM2 peaks around 12.6 cores and 27 GB, and paying for a standard 16-core box would
+waste a third of it. VEP is the nicest example: dbNSFP is a ~30 GB database, and the
+instinct is to give the VM enough RAM to hold it. But VEP streams it via tabix, so peak
+memory is only 2.3 GB — it wants CPUs (<code>--fork 16</code>), not RAM. Reading the trace saved a
+64 GB machine there.</p><p>Where I <em>didn&rsquo;t</em> pin a machine type, Google Batch auto-sizes the VM from the task&rsquo;s
+declared <code>cpus</code>/<code>memory</code>, so sarek&rsquo;s own resource labels are still honored. A global cap
+keeps any single task from requesting something absurd:</p><div class=highlight><pre tabindex=0 style=color:#e5e5e5;background-color:#000;-moz-tab-size:4;-o-tab-size:4;tab-size:4><code class=language-groovy data-lang=groovy><span style=display:flex><span>resourceLimits = [ cpus: <span style=color:#ff0;font-weight:700>64</span>, memory: <span style=color:#ff0;font-weight:700>256</span>.<span style=color:#007f7f>GB</span>, time: <span style=color:#ff0;font-weight:700>240</span>.<span style=color:#007f7f>h</span> ]
+</span></span></code></pre></div><h3 id=scatter-width-and-private-networking>Scatter width and private networking
+<a class=heading-link href=#scatter-width-and-private-networking><i class="fa-solid fa-link" aria-hidden=true title="Link to heading"></i>
+<span class=sr-only>Link to heading</span></a></h3><p>Two more settings matter. <code>split_fastq</code> chops the input FASTQs into chunks so alignment
+fans out across many VMs in parallel instead of grinding through one huge file, and
+<code>nucleotides_per_second</code> controls how finely variant calling is scattered across genomic
+intervals. Both trade a bit of scheduling overhead for a lot of parallelism.</p><p>And everything runs on <strong>private networking</strong> — <code>usePrivateAddress = true</code>, no external
+IPs — with <a href=https://docs.seqera.io/fusion class=external-link target=_blank rel=noopener>Fusion</a> and <a href=https://seqera.io/wave/ class=external-link target=_blank rel=noopener>Wave</a>
+disabled. Batch tasks read and write directly to a Google Cloud Storage bucket; the
+reference genome, the work directory, and all results live in GCS, so the VMs are
+ephemeral and hold no state.</p><h2 id=reading-the-output-from-variants-to-answers>Reading the output: from variants to answers
+<a class=heading-link href=#reading-the-output-from-variants-to-answers><i class="fa-solid fa-link" aria-hidden=true title="Link to heading"></i>
+<span class=sr-only>Link to heading</span></a></h2><p>The pipeline&rsquo;s real output is a stack of files in a small zoo of bioinformatics formats,
+each a stage in the same story. <a href=https://en.wikipedia.org/wiki/FASTQ_format class=external-link target=_blank rel=noopener>FASTQ</a> is
+the raw reads; <a href=https://en.wikipedia.org/wiki/SAM_%28file_format%29 class=external-link target=_blank rel=noopener>BAM</a> and
+<a href=https://en.wikipedia.org/wiki/CRAM_%28file_format%29 class=external-link target=_blank rel=noopener>CRAM</a> are those reads aligned to
+the genome (CRAM is BAM with reference-based compression, roughly half the size); a
+<a href=https://en.wikipedia.org/wiki/Variant_Call_Format class=external-link target=_blank rel=noopener>VCF</a> lists the variants; and a
+<a href=https://gatk.broadinstitute.org/hc/en-us/articles/360035531812-GVCF-Genomic-Variant-Call-Format class=external-link target=_blank rel=noopener>gVCF</a>
+is a VCF that records a call at <em>every</em> position — including the ~99% where I match the
+reference — not just the sites where I differ. That last distinction turns out to matter
+more than it sounds.</p><p>A VCF full of coordinates isn&rsquo;t an answer to anything by itself. Three things I do with it:</p><p><strong>Polygenic scores.</strong> I ported a <code>pgsc/</code> module that runs
+<a href=https://pgsc-calc.readthedocs.io class=external-link target=_blank rel=noopener>pgsc_calc</a> over the whole
+<a href=https://www.pgscatalog.org/ class=external-link target=_blank rel=noopener>PGS Catalog</a> — thousands of published scores for traits and
+disease risk — with genetic-ancestry adjustment, so each score comes back as a
+<strong>percentile against the most-similar reference population</strong> rather than an
+uninterpretable weighted sum. The catch that ate the most time: pgsc_calc expects
+array-style data where every scored site has a genotype, but a variant-only VCF omits
+every homozygous-reference site, so most scoring sites look &ldquo;missing.&rdquo; The fix is to
+project the gVCF onto the scoring positions and write explicit <code>0/0</code> records where I match
+the reference — which took a pilot&rsquo;s match rate from a would-be failure to 99.8%. That&rsquo;s
+why the gVCF, not the variant VCF, is the input.</p><p><strong>Haplogroups — deep maternal and paternal ancestry.</strong> Two small pieces of the genome are
+inherited almost unchanged down a single line: mitochondrial DNA (chrM) passes from mother
+to child, and the Y chromosome (chrY) from father to son. A tiny Batch job
+(<code>haplogroup_bams.sh</code>) slices the chrM reads — and the chrY reads, when there&rsquo;s real
+coverage — into their own BAM files, which upload straight to
+<a href=https://www.yfull.com/ class=external-link target=_blank rel=noopener>YFull</a> for maternal (mtDNA) and paternal (Y) haplogroup placement
+on the human tree. Same lineages the consumer ancestry tests report, but called from
+full-depth whole-genome data.</p><p><strong>Literature-linked health and trait interpretation.</strong> The consumer-genetics tools take
+a VCF directly now: hand the annotated VCF to
+<a href=https://geneticgenie.org/ class=external-link target=_blank rel=noopener>Genetic Genie</a> and it cross-references each variant against
+the published literature and hands back a browsable report. For digging into a single SNP,
+<a href=https://www.geneticlifehacks.com/ class=external-link target=_blank rel=noopener>Genetic Lifehacks</a> is a good place to read the actual
+studies.</p><h2 id=a-bonus-the-oral-microbiome-hiding-in-the-reads>A bonus: the oral microbiome hiding in the reads
+<a class=heading-link href=#a-bonus-the-oral-microbiome-hiding-in-the-reads><i class="fa-solid fa-link" aria-hidden=true title="Link to heading"></i>
+<span class=sr-only>Link to heading</span></a></h2><p>Here&rsquo;s the detour I enjoyed most. My sample was a saliva/buccal swab. When you sequence
+saliva and align it to the human genome, a few percent of the reads <strong>don&rsquo;t map</strong> —
+they aren&rsquo;t human. Some of that is contamination and sequencing artifact, but a lot of
+it is real: bacteria, fungi, and viruses living in your mouth, sequenced right alongside
+your own DNA. The oral microbiome, for free, riding in the off-target reads.</p><p>So I built a small companion job to profile it. The workflow:</p><ol><li>Take the reads that failed to align (<code>samtools view -f 4</code>, the unmapped flag).</li><li>Classify each one taxonomically with <a href=https://github.com/DerrickWood/kraken2 class=external-link target=_blank rel=noopener><strong>Kraken2</strong></a>
+against the PlusPF-16 database (bacteria, archaea, fungi, protozoa, viruses).</li><li>Re-estimate species-level abundances with <a href=https://github.com/jenniferlu717/Bracken class=external-link target=_blank rel=noopener><strong>Bracken</strong></a>.</li></ol><div class=highlight><pre tabindex=0 style=color:#e5e5e5;background-color:#000;-moz-tab-size:4;-o-tab-size:4;tab-size:4><code class=language-bash data-lang=bash><span style=display:flex><span>samtools view -u -f <span style=color:#ff0;font-weight:700>4</span> --reference ref.fasta -@ <span style=color:#ff0;font-weight:700>8</span> md.cram <span style=color:#0ff;font-weight:700>\
+</span></span></span><span style=display:flex><span><span style=color:#0ff;font-weight:700></span>  | samtools collate -u -O -@ <span style=color:#ff0;font-weight:700>8</span> - /tmp/coltmp <span style=color:#0ff;font-weight:700>\
+</span></span></span><span style=display:flex><span><span style=color:#0ff;font-weight:700></span>  | samtools fastq -@ <span style=color:#ff0;font-weight:700>8</span> -1 unmapped_R1.fq.gz -2 unmapped_R2.fq.gz -s /dev/null -0 /dev/null -
+</span></span><span style=display:flex><span>
+</span></span><span style=display:flex><span>kraken2 --db db --threads <span style=color:#ff0;font-weight:700>8</span> --paired --gzip-compressed <span style=color:#0ff;font-weight:700>\
+</span></span></span><span style=display:flex><span><span style=color:#0ff;font-weight:700></span>  unmapped_R1.fq.gz unmapped_R2.fq.gz <span style=color:#0ff;font-weight:700>\
+</span></span></span><span style=display:flex><span><span style=color:#0ff;font-weight:700></span>  --report kraken_report.txt --output kraken_output.txt
+</span></span><span style=display:flex><span>
+</span></span><span style=display:flex><span>bracken -d db -i kraken_report.txt -o bracken_species.txt -r <span style=color:#ff0;font-weight:700>150</span> -l S
+</span></span></code></pre></div><p>There was one non-obvious trap. Sarek produces two CRAM files: the recalibrated one
+(<code>recal.cram</code>) and the markduplicates one (<code>md.cram</code>). It&rsquo;s tempting to reach for the
+final, &ldquo;best&rdquo; recalibrated file — but <strong>BQSR runs over genomic intervals that exclude
+unmapped reads</strong>, so <code>recal.cram</code> has often dropped exactly the reads I need. The
+microbiome lives in <code>md.cram</code>, the earlier file that still contains the complete read
+set. Using the wrong input would have silently thrown away the entire signal.</p><p>This job doesn&rsquo;t need Nextflow at all — it&rsquo;s a single self-contained Google Batch job,
+submitted with a Python-rendered job spec, running on an <code>n2-highmem-8</code> because the
+Kraken2 database has to sit in RAM during classification. Same cloud primitives,
+much smaller scope.</p><p>Kraken2 is a general-purpose classifier, not a clinical instrument, so the honest
+caveat is that low-abundance hits in off-target WGS reads are frequently contamination
+or misclassification — I trust the dominant, biologically plausible taxa and treat the
+long tail as noise. But the dominant taxa in a saliva sample really are the usual
+suspects of the oral microbiome, which is a genuinely satisfying thing to see fall out
+of a genome sequencing run for free.</p><h2 id=what-i-took-away>What I took away
+<a class=heading-link href=#what-i-took-away><i class="fa-solid fa-link" aria-hidden=true title="Link to heading"></i>
+<span class=sr-only>Link to heading</span></a></h2><p>Three things stuck with me. First, the modern nf-core pipelines are extraordinary — a
+few YAML files and I have an ensemble variant-calling workflow that would have been a
+PhD&rsquo;s worth of plumbing a decade ago. Second, cloud batch is at its best when you treat
+the execution trace as a design document: nearly every machine type in my config is
+justified by a measured number, and that discipline is where the cost savings actually
+live. And third, the most fun result — the oral microbiome — was sitting in the reads I
+would otherwise have thrown away. Data you already have is often more interesting than
+it looks.</p></div><footer></footer></article></section></div><footer class=footer><section class=container>©
+1999 -
+2026
+Michel Oosterhof</section></footer></main><script src=/js/coder.min.6ae284be93d2d19dad1f02b0039508d9aab3180a12a06dcc71b0b0ef7825a317.js integrity="sha256-auKEvpPS0Z2tHwKwA5UI2aqzGAoSoG3McbCw73gloxc="></script><noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-WWSG82Z" height=0 width=0 style=display:none;visibility:hidden></iframe></noscript></body></html>
